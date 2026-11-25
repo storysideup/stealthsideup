@@ -6,7 +6,14 @@ import { computeProfileStrength } from '../lib/profileStrength'
 
 const ADMIN_PASSWORD = 'SSU@Admin2026'
 
-const TABS = ['Overview', 'Corporates', 'Candidates', 'CVs Sent', 'Tokens', 'Declines', 'AI Failures', 'WhatsApp Log', 'Email Log']
+// A job post is live when it is switched on and has not passed its end date
+// (same rule the corporate dashboard uses to split Active from Closed/Expired).
+const isJdLive = (jd) => {
+  const today = new Date().toISOString().split('T')[0]
+  return !!jd.is_active && (!jd.end_date || jd.end_date >= today)
+}
+
+const TABS = ['Overview', 'Corporates', 'Job Posts', 'Candidates', 'CVs Sent', 'Tokens', 'Declines', 'AI Failures', 'WhatsApp Log', 'Email Log']
 
 export default function AdminPanel() {
   const [authed, setAuthed] = useState(false)
@@ -48,6 +55,11 @@ export default function AdminPanel() {
   const [addingTokens, setAddingTokens] = useState(false)
   const [searchCorp, setSearchCorp] = useState('')
   const [searchCand, setSearchCand] = useState('')
+  const [searchJd, setSearchJd] = useState('')
+  const [jdFilter, setJdFilter] = useState('active') // 'active' | 'closed' | 'all'
+  const [confirmCloseAll, setConfirmCloseAll] = useState(false)
+  const [closingAll, setClosingAll] = useState(false)
+  const [jdActionMsg, setJdActionMsg] = useState('')
 
   useEffect(() => {
     if (authed) loadAll()
@@ -87,7 +99,7 @@ export default function AdminPanel() {
     setStats({
       candidates: (cands || []).length,
       corporates: (corps || []).filter(c => !c.parent_corporate_id).length,
-      mandates: (jds || []).length,
+      mandates: (jds || []).filter(isJdLive).length,
       interests: (ints || []).length,
       cvSent,
       totalTokensUsed,
@@ -120,6 +132,43 @@ export default function AdminPanel() {
   const handleToggleCorpActive = async (corp) => {
     await supabase.from('corporates').update({ is_active: !corp.is_active }).eq('id', corp.id)
     setCorporates(prev => prev.map(c => c.id === corp.id ? { ...c, is_active: !corp.is_active } : c))
+  }
+
+  const handleCloseJd = async (jd) => {
+    setJdActionMsg('')
+    const { error: err } = await supabase.from('jds').update({ is_active: false }).eq('id', jd.id)
+    if (err) { setJdActionMsg('Could not close that post: ' + err.message); return }
+    setJds(prev => prev.map(j => j.id === jd.id ? { ...j, is_active: false } : j))
+  }
+
+  const handleReopenJd = async (jd) => {
+    setJdActionMsg('')
+    const today = new Date().toISOString().split('T')[0]
+    const updates = { is_active: true }
+    // If it had already passed its end date, give it a fresh 10 days (same as the corporate dashboard)
+    if (jd.end_date && jd.end_date < today) {
+      const d = new Date(); d.setDate(d.getDate() + 10)
+      updates.end_date = d.toISOString().split('T')[0]
+    }
+    const { error: err } = await supabase.from('jds').update(updates).eq('id', jd.id)
+    if (err) { setJdActionMsg('Could not reopen that post: ' + err.message); return }
+    setJds(prev => prev.map(j => j.id === jd.id ? { ...j, ...updates } : j))
+  }
+
+  const handleCloseAllJds = async () => {
+    setClosingAll(true)
+    setJdActionMsg('')
+    const { data, error: err } = await supabase.from('jds').update({ is_active: false }).eq('is_active', true).select('id')
+    if (err) {
+      setJdActionMsg('Could not close the posts: ' + err.message)
+    } else {
+      const closedIds = new Set((data || []).map(r => r.id))
+      setJds(prev => prev.map(j => closedIds.has(j.id) ? { ...j, is_active: false } : j))
+      setJdActionMsg(`Closed ${closedIds.size} job post${closedIds.size === 1 ? '' : 's'}. You can reopen any of them from the Closed filter.`)
+      setJdFilter('closed')
+    }
+    setConfirmCloseAll(false)
+    setClosingAll(false)
   }
 
   const handleToggleCandActive = async (cand) => {
@@ -313,6 +362,109 @@ export default function AdminPanel() {
             </div>
           </div>
         )}
+
+        {/* JOB POSTS */}
+        {!loading && activeTab === 'Job Posts' && (() => {
+          const corpName = (id) => corporates.find(c => c.id === id)?.company_name || '—'
+          const liveCount = jds.filter(isJdLive).length
+          const activeFlagCount = jds.filter(j => j.is_active).length
+          const q = searchJd.toLowerCase()
+          const shown = jds
+            .filter(j => jdFilter === 'all' ? true : jdFilter === 'active' ? isJdLive(j) : !isJdLive(j))
+            .filter(j => !q || j.role_title?.toLowerCase().includes(q) || j.function?.toLowerCase().includes(q) || corpName(j.corporate_id).toLowerCase().includes(q))
+          const filterBtn = (key, label) => (
+            <button key={key} onClick={() => setJdFilter(key)} style={{
+              padding: '6px 14px', borderRadius: 16, border: '1px solid ' + (jdFilter === key ? '#0A3D35' : '#e5e7eb'),
+              background: jdFilter === key ? '#0A3D35' : 'white', color: jdFilter === key ? 'white' : '#374151',
+              fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit'
+            }}>{label}</button>
+          )
+          return (
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap', marginBottom: 16 }}>
+                <div>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: '#374151' }}>Job Posts</div>
+                  <div style={{ fontSize: 13, color: '#6b7280', marginTop: 4 }}>
+                    {jds.length} total · {liveCount} live · {jds.length - liveCount} closed or expired
+                  </div>
+                </div>
+                {!confirmCloseAll && (
+                  <button
+                    disabled={activeFlagCount === 0}
+                    onClick={() => setConfirmCloseAll(true)}
+                    style={{ background: activeFlagCount === 0 ? '#e5e7eb' : '#dc2626', color: activeFlagCount === 0 ? '#9ca3af' : 'white', border: 'none', borderRadius: 8, padding: '10px 16px', fontSize: 13, fontWeight: 700, cursor: activeFlagCount === 0 ? 'default' : 'pointer', fontFamily: 'inherit' }}>
+                    Close all active posts ({activeFlagCount})
+                  </button>
+                )}
+              </div>
+
+              {confirmCloseAll && (
+                <div style={{ background: '#fef2f2', border: '1.5px solid #fecaca', borderRadius: 10, padding: 16, marginBottom: 16 }}>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: '#991b1b', marginBottom: 6 }}>
+                    Close {activeFlagCount} active job post{activeFlagCount === 1 ? '' : 's'} across all corporates?
+                  </div>
+                  <div style={{ fontSize: 13, color: '#7f1d1d', lineHeight: 1.6, marginBottom: 12 }}>
+                    New matching stops for these posts. Nothing is deleted: candidate interests and history stay on record, and each post can be reopened from the Closed filter here, or by the corporate from their dashboard.
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button disabled={closingAll} onClick={handleCloseAllJds} style={{ background: '#dc2626', color: 'white', border: 'none', borderRadius: 8, padding: '9px 16px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>
+                      {closingAll ? 'Closing…' : 'Yes, close all'}
+                    </button>
+                    <button disabled={closingAll} onClick={() => setConfirmCloseAll(false)} style={{ background: 'white', color: '#374151', border: '1px solid #d1d5db', borderRadius: 8, padding: '9px 16px', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {jdActionMsg && (
+                <div style={{ background: jdActionMsg.startsWith('Closed') ? '#ecfdf5' : '#fef2f2', color: jdActionMsg.startsWith('Closed') ? '#065f46' : '#991b1b', borderRadius: 8, padding: '10px 14px', fontSize: 13, marginBottom: 16 }}>
+                  {jdActionMsg}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 16 }}>
+                {filterBtn('active', `Live (${liveCount})`)}
+                {filterBtn('closed', `Closed / Expired (${jds.length - liveCount})`)}
+                {filterBtn('all', `All (${jds.length})`)}
+                <input
+                  value={searchJd} onChange={e => setSearchJd(e.target.value)}
+                  placeholder="Search role, function or company"
+                  style={{ marginLeft: 'auto', border: '1.5px solid #e5e7eb', borderRadius: 8, padding: '8px 12px', fontSize: 13, fontFamily: 'inherit', minWidth: 240 }} />
+              </div>
+
+              {shown.length === 0 ? (
+                <div style={{ background: 'white', borderRadius: 12, padding: 40, textAlign: 'center', color: '#9ca3af' }}>No job posts here.</div>
+              ) : (
+                <div style={{ background: 'white', borderRadius: 12, border: '1px solid #e5e7eb', overflow: 'hidden' }}>
+                  {shown.map(jd => {
+                    const live = isJdLive(jd)
+                    const status = live ? 'Live' : (!jd.is_active ? 'Closed' : 'Expired')
+                    return (
+                      <div key={jd.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: '14px 18px', borderBottom: '1px solid #f3f4f6' }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 14, fontWeight: 700, color: '#1f2937' }}>{jd.role_title || 'Untitled'}</div>
+                          <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
+                            {corpName(jd.corporate_id)} · {jd.function || '—'}{jd.seniority_level ? ` · ${jd.seniority_level}` : ''}
+                            {jd.end_date ? ` · till ${new Date(jd.end_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                          <span style={{ background: live ? '#d1fae5' : '#f3f4f6', color: live ? '#065f46' : '#6b7280', padding: '3px 10px', borderRadius: 10, fontSize: 11, fontWeight: 700 }}>{status}</span>
+                          {live ? (
+                            <button onClick={() => handleCloseJd(jd)} style={{ background: '#fee2e2', color: '#dc2626', border: 'none', borderRadius: 6, padding: '5px 12px', fontSize: 12, cursor: 'pointer', fontFamily: 'inherit', fontWeight: 600 }}>Close</button>
+                          ) : (
+                            <button onClick={() => handleReopenJd(jd)} style={{ background: '#d1fae5', color: '#065f46', border: 'none', borderRadius: 6, padding: '5px 12px', fontSize: 12, cursor: 'pointer', fontFamily: 'inherit', fontWeight: 600 }}>Reopen</button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )
+        })()}
 
         {/* CANDIDATES */}
         {!loading && activeTab === 'Candidates' && (

@@ -59,3 +59,20 @@ export const sendTokenCreditConfirmationEmail = (email, companyName, tokensAdded
      <p style="color:#374151;font-size:14px;line-height:1.6;">Payment confirmed — <strong>${tokensAdded} tokens</strong> have been added to your account. Your new balance is <strong>${newBalance} tokens</strong>.</p>
      <p style="color:#6b7280;font-size:12px;line-height:1.6;margin-top:20px;">Log in at stealthsideup.com to start expressing interest in matched candidates.</p>`
   ))
+
+const esc = (v) => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+export const sendCandidateWelcomeEmail = (email) =>
+  sendEmail(email, 'Welcome to StealthSideUp', wrap('Your profile is live',
+    `<p style="color:#374151;font-size:14px;line-height:1.6;">Hi there,</p>
+     <p style="color:#374151;font-size:14px;line-height:1.6;">Thank you for registering on StealthSideUp. Your anonymous profile is now live, and we will match it against client mandates in the background.</p>
+     <p style="color:#374151;font-size:14px;line-height:1.6;">When a company shows interest in your profile, we will let you know here, and you decide whether to take it forward. Nobody gets your details without your consent.</p>
+     <p style="color:#6b7280;font-size:12px;line-height:1.6;margin-top:20px;">You can log in any time at stealthsideup.com with your registered mobile number or email.</p>`
+  ))
+
+export const sendCandidateInterestEmail = (email, function_, roleDetails) =>
+  sendEmail(email, 'A company is interested in your StealthSideUp profile', wrap('A company is interested in you',
+    `<p style="color:#374151;font-size:14px;line-height:1.6;">Hi there,</p>
+     <p style="color:#374151;font-size:14px;line-height:1.6;">A company has shown interest in your profile for this opportunity: <strong>${esc(roleDetails)}</strong>${function_ ? ` (${esc(function_)})` : ''}.</p>
+     <p style="color:#374151;font-size:14px;line-height:1.6;">Please log in at <a href="https://stealthsideup.com" style="color:#0A3D35;font-weight:600;">stealthsideup.com</a>, open My Profile and sign in with your registered mobile number or email, to see the details and say yes or no. Nothing is shared with the company unless you agree.</p>`
+  ))

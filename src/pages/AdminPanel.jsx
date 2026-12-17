@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase'
 import { sendTokenCreditConfirmationEmail } from '../lib/email'
 import { sendProfileNudge } from '../lib/whatsapp'
 import { computeProfileStrength } from '../lib/profileStrength'
+import { getCandidateContacts } from '../lib/notifyCandidate'
 
 const ADMIN_PASSWORD = 'SSU@Admin2026'
 
@@ -37,12 +38,13 @@ export default function AdminPanel() {
   const getMissingCandidateFields = (c) => computeProfileStrength(c).missing
 
   const handleNudgeCandidate = async (candidate) => {
-    if (candidate.contact_type !== 'phone') return
+    const { phone } = getCandidateContacts(candidate)
+    if (!phone) return
     const { percent, missing } = computeProfileStrength(candidate)
     if (missing.length === 0) return
     setNudgingFor(candidate.id)
     try {
-      const result = await sendProfileNudge(candidate.contact, 'there', percent, missing.join(', '))
+      const result = await sendProfileNudge(phone, 'there', percent, missing.join(', '))
       setNudgeResult(r => ({ ...r, [candidate.id]: result ? 'sent' : 'failed' }))
     } catch (e) {
       console.error('Nudge failed:', e)
@@ -478,7 +480,7 @@ export default function AdminPanel() {
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                 <thead>
                   <tr style={{ background: '#f9fafb', borderBottom: '1px solid #e5e7eb' }}>
-                    {['SSU ID', 'Function', 'Industry', 'Experience', 'CTC', 'Status', 'Registered', 'Active', 'Nudge'].map(h => (
+                    {['SSU ID', 'Function', 'Industry', 'Experience', 'CTC', 'Status', 'Registered', 'Alerts', 'Active', 'Nudge'].map(h => (
                       <th key={h} style={{ padding: '12px 16px', textAlign: 'left', fontWeight: 700, color: '#6b7280', fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.5 }}>{h}</th>
                     ))}
                   </tr>
@@ -495,6 +497,9 @@ export default function AdminPanel() {
                       <td style={{ padding: '12px 16px', color: '#6b7280' }}>{c.ctc_total ? (parseFloat(c.ctc_total) >= 100 ? `₹${(parseFloat(c.ctc_total)/100).toFixed(1)}Cr` : `₹${c.ctc_total}L`) : '—'}</td>
                       <td style={{ padding: '12px 16px', color: '#6b7280', fontSize: 11 }}>{c.job_search_status?.split('(')[0]?.trim() || '—'}</td>
                       <td style={{ padding: '12px 16px', color: '#9ca3af', fontSize: 11 }}>{new Date(c.created_at).toLocaleDateString('en-IN')}</td>
+                      <td style={{ padding: '12px 16px', color: '#6b7280', fontSize: 11 }}>
+                        {(() => { const ch = getCandidateContacts(c); return ch.viaWhatsApp && ch.viaEmail ? 'WhatsApp + Email' : ch.viaWhatsApp ? 'WhatsApp' : ch.viaEmail ? 'Email' : '—' })()}
+                      </td>
                       <td style={{ padding: '12px 16px' }}>
                         <button onClick={() => handleToggleCandActive(c)}
                           style={{ background: c.is_active ? '#d1fae5' : '#fee2e2', color: c.is_active ? '#065f46' : '#991b1b', border: 'none', borderRadius: 6, padding: '4px 10px', fontSize: 11, cursor: 'pointer', fontFamily: 'inherit', fontWeight: 700 }}>
@@ -502,8 +507,8 @@ export default function AdminPanel() {
                         </button>
                       </td>
                       <td style={{ padding: '12px 16px' }}>
-                        {c.contact_type !== 'phone' ? (
-                          <span style={{ fontSize: 10.5, color: '#9ca3af' }}>Email only</span>
+                        {!getCandidateContacts(c).phone ? (
+                          <span style={{ fontSize: 10.5, color: '#9ca3af' }}>No WhatsApp number</span>
                         ) : missingFields.length === 0 ? (
                           <span style={{ fontSize: 10.5, color: '#065f46' }}>Complete</span>
                         ) : nudgeResult[c.id] === 'sent' ? (

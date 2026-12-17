@@ -1,6 +1,9 @@
 import React, { useState, useMemo, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
 import { sendCandidateWelcome } from '../lib/whatsapp'
+import { sendCandidateWelcomeEmail } from '../lib/email'
+import OtpBoxes from '../components/OtpBoxes'
+import { parseContact, findCandidate, sendCode, verifyCode } from '../lib/candidateAuth'
 import SkillsTable from '../components/SkillsTable'
 import IndustrySelect from '../components/IndustrySelect'
 import LegalModal from '../components/LegalModal'
@@ -497,9 +500,27 @@ export default function Register({ onNavigate }) {
   const [step, setStep] = useState(0) // 0=contact, 1=verify, 2-7=form sections
   const [existingProfileFound, setExistingProfileFound] = useState(false)
   const [showLegal, setShowLegal] = useState(null) // null | 'privacy' | 'terms'
-  const [contact, setContact] = useState('')
-  const [contactType, setContactType] = useState('phone')
-  const [otp, setOtp] = useState(['', '', '', '', '', ''])
+  const [phone, setPhone] = useState('')
+  const [email, setEmail] = useState('')
+  const [alertPref, setAlertPref] = useState('whatsapp') // 'whatsapp' | 'email' | 'both' (only asked when both contacts are given)
+  const [otp, setOtp] = useState(['', '', '', '', '', '']) // code sent to the mobile number
+  const [emailOtp, setEmailOtp] = useState(['', '', '', '', '', '']) // code sent to the email
+  const [emailToken, setEmailToken] = useState(null)
+  const [verifiedPhone, setVerifiedPhone] = useState('')
+  const [verifiedEmail, setVerifiedEmail] = useState('')
+  const [resendNote, setResendNote] = useState('')
+
+  // Mobile and email are both optional individually, but at least one is needed. Whatever is
+  // given gets verified. The mobile number (if any) is the primary "contact" key, which keeps
+  // the older single-contact logic working.
+  const phoneParsed = phone.trim() ? parseContact(phone) : null
+  const emailParsed = email.trim() ? parseContact(email) : null
+  const phoneDigits = phoneParsed?.type === 'phone' ? phoneParsed.value : ''
+  const emailValue = emailParsed?.type === 'email' ? emailParsed.value : ''
+  const contactType = phoneDigits ? 'phone' : 'email'
+  const contact = phoneDigits || emailValue
+  const effectiveAlertPref = phoneDigits && emailValue ? alertPref : (phoneDigits ? 'whatsapp' : 'email')
+  const alertWhere = effectiveAlertPref === 'both' ? 'WhatsApp and email' : effectiveAlertPref === 'email' ? 'email' : 'WhatsApp'
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState(false)
@@ -553,64 +574,62 @@ export default function Register({ onNavigate }) {
   const isFreelance = ['Freelance / Independent Consultant', 'Entrepreneur / Founder', 'Between roles (available immediately)', 'Sabbatical'].includes(form.current_employment_type)
   const seekingFreelance = form.desired_employment_type?.includes('Freelance / Consulting engagements')
 
-  const handleSendOtp = async () => {
-    if (!contact.trim()) { setError('Please enter your phone number or email'); return }
-    setLoading(true); setError('')
+  const emptyCode = () => ['', '', '', '', '', '']
 
-    if (contactType === 'phone') {
-      try {
-        const response = await fetch('/api/send-otp', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contact: contact.trim() })
-        })
-        const data = await response.json()
-        if (!response.ok) { setError(data.error || 'Could not send OTP'); setLoading(false); return }
-        setLoading(false); setStep(1)
-      } catch (e) {
-        setError('Could not send OTP. Please check your connection and try again.')
-        setLoading(false)
-      }
-    } else {
-      // Email OTP not yet built — demo mode for now
-      setTimeout(() => { setLoading(false); setStep(1) }, 800)
+  const handleSendOtp = async () => {
+    setError(''); setResendNote('')
+    if (!phone.trim() && !email.trim()) { setError('Please enter your mobile number or your email (or both)'); return }
+    if (phone.trim() && !phoneDigits) { setError('Enter a valid 10-digit Indian mobile number'); return }
+    if (email.trim() && !emailValue) { setError('Enter a valid email address'); return }
+    setLoading(true)
+
+    if (phoneDigits && verifiedPhone !== phoneDigits) {
+      const r = await sendCode({ type: 'phone', value: phoneDigits })
+      if (!r.ok) { setError(r.error); setLoading(false); return }
+      setOtp(emptyCode())
     }
+    if (emailValue && verifiedEmail !== emailValue) {
+      const r = await sendCode({ type: 'email', value: emailValue })
+      if (!r.ok) { setError(r.error); setLoading(false); return }
+      setEmailToken(r.token); setEmailOtp(emptyCode())
+    }
+    setLoading(false); setStep(1)
+  }
+
+  const handleResend = async (kind) => {
+    setError(''); setResendNote('')
+    const r = await sendCode(kind === 'phone' ? { type: 'phone', value: phoneDigits } : { type: 'email', value: emailValue })
+    if (!r.ok) { setError(r.error); return }
+    if (kind === 'email') { setEmailToken(r.token); setEmailOtp(emptyCode()) } else { setOtp(emptyCode()) }
+    setResendNote('A new code has been sent.')
   }
 
   const handleVerifyOtp = async () => {
-    const code = otp.join('')
-    if (code.length < 6) { setError('Enter the 6-digit OTP'); return }
-    setLoading(true); setError('')
+    setError(''); setResendNote('')
+    const needPhone = !!phoneDigits && verifiedPhone !== phoneDigits
+    const needEmail = !!emailValue && verifiedEmail !== emailValue
+    if (needPhone && otp.join('').length < 6) { setError('Enter the 6-digit code sent to your mobile'); return }
+    if (needEmail && emailOtp.join('').length < 6) { setError('Enter the 6-digit code sent to your email'); return }
+    setLoading(true)
 
-    if (contactType === 'phone') {
-      try {
-        const response = await fetch('/api/verify-otp', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contact: contact.trim(), otp: code })
-        })
-        const data = await response.json()
-        if (!response.ok) { setError(data.error || 'Incorrect or expired OTP'); setLoading(false); return }
-
-        const { data: existing } = await supabase.from('candidates').select('id').eq('contact', contact.trim()).maybeSingle()
-        if (existing) { setExistingProfileFound(true); setLoading(false); return }
-
-        setLoading(false); setStep(2)
-      } catch (e) {
-        setError('Could not verify OTP. Please check your connection and try again.')
-        setLoading(false)
-      }
-    } else {
-      // Email OTP not yet built — demo mode for now
-      setTimeout(() => { setLoading(false); setStep(2) }, 600)
+    if (needPhone) {
+      const v = await verifyCode({ type: 'phone', value: phoneDigits }, otp.join(''))
+      if (!v.ok) { setError(v.error); setLoading(false); return }
+      setVerifiedPhone(phoneDigits)
     }
-  }
+    if (needEmail) {
+      const v = await verifyCode({ type: 'email', value: emailValue }, emailOtp.join(''), emailToken)
+      if (!v.ok) { setError((needPhone ? 'Your mobile is verified. ' : '') + v.error); setLoading(false); return }
+      setVerifiedEmail(emailValue)
+    }
 
-  const handleOtpChange = (idx, val) => {
-    if (!/^\d*$/.test(val)) return
-    const next = [...otp]; next[idx] = val.slice(-1)
-    setOtp(next)
-    if (val && idx < 5) document.getElementById(`otp-${idx + 1}`)?.focus()
+    // Already registered under this mobile or email? Offer the dashboard instead of a duplicate profile.
+    let existing = null
+    if (phoneDigits) existing = await findCandidate({ type: 'phone', value: phoneDigits }, phone)
+    if (!existing && emailValue) existing = await findCandidate({ type: 'email', value: emailValue }, email)
+    if (existing) { setExistingProfileFound(true); setLoading(false); return }
+
+    setLoading(false); setStep(2)
   }
 
   const handleSubmit = async () => {
@@ -626,8 +645,11 @@ export default function Register({ onNavigate }) {
     const asArray = v => Array.isArray(v) ? v : []
     try {
       const payload = {
-        contact: contact.trim(),
+        contact,
         contact_type: contactType,
+        phone: phoneDigits || null,
+        email: emailValue || null,
+        alert_preference: effectiveAlertPref,
         gender: form.gender,
         age_range: form.age_range,
         current_employment_type: form.current_employment_type,
@@ -696,9 +718,12 @@ export default function Register({ onNavigate }) {
       const { error: dbErr } = await supabase.from('candidates').upsert(payload, { onConflict: 'contact' })
       if (dbErr) throw dbErr
 
-      // Fire WhatsApp welcome message — phone registrants only, never blocks success on failure
-      if (contactType === 'phone') {
-        sendCandidateWelcome(contact.trim(), 'there').catch(e => console.error('Welcome message failed:', e))
+      // Welcome message on whichever channel(s) the candidate chose — never blocks success on failure
+      if (phoneDigits && (effectiveAlertPref === 'whatsapp' || effectiveAlertPref === 'both')) {
+        sendCandidateWelcome(phoneDigits, 'there').catch(e => console.error('Welcome message failed:', e))
+      }
+      if (emailValue && (effectiveAlertPref === 'email' || effectiveAlertPref === 'both')) {
+        sendCandidateWelcomeEmail(emailValue).catch(e => console.error('Welcome email failed:', e))
       }
 
       setSuccess(true)
@@ -719,14 +744,14 @@ export default function Register({ onNavigate }) {
       </div>
       <h2 style={{ fontSize: 22, fontWeight: 800, color: 'var(--teal)', marginBottom: 10 }}>You're in.</h2>
       <p style={{ color: 'var(--grey-600)', lineHeight: 1.6, marginBottom: 28 }}>
-        Your anonymous profile is live on StealthSideUp. When a role matches your profile, you will receive a WhatsApp message on your registered number — and only you decide what happens next.
+        Your anonymous profile is live on StealthSideUp. When a company shows interest in your profile, you will be alerted on {alertWhere} — and only you decide what happens next.
       </p>
       <div className="card card-teal" style={{ textAlign: 'left', marginBottom: 20 }}>
         <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--teal)', marginBottom: 6 }}>WHAT HAPPENS NEXT</div>
         <div style={{ fontSize: 13, color: 'var(--grey-600)', lineHeight: 1.7 }}>
           ✓ Your profile is anonymous — no one can identify you<br />
           ✓ We match JDs against your profile in the background<br />
-          ✓ You will get a WhatsApp on your registered number when a company wants to reach out<br />
+          ✓ You will get an alert on {alertWhere} when a company wants to reach out<br />
           ✓ Some companies share their name upfront. Others prefer to stay anonymous — in that case you will see their industry and role level first, and their name only after you say yes<br />
           ✓ You decide whether to share your CV and contact. Nobody gets your details without your consent<br />
           ✓ You can say no at any point — your identity is never revealed if you decline<br />
@@ -748,19 +773,35 @@ export default function Register({ onNavigate }) {
       <TrustBlock />
 
       <div className="form-group">
-        <label className="form-label">How should we reach you? <span className="required">*</span></label>
-        <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
-          <button type="button" className={`tag ${contactType === 'phone' ? 'selected' : ''}`} onClick={() => setContactType('phone')}>📱 Phone / WhatsApp</button>
-          <button type="button" className={`tag ${contactType === 'email' ? 'selected' : ''}`} onClick={() => setContactType('email')}>✉️ Email</button>
-        </div>
-        <input className="form-input" type={contactType === 'email' ? 'email' : 'tel'}
-          placeholder={contactType === 'phone' ? '+91 98765 43210' : 'your@email.com'}
-          value={contact} onChange={e => setContact(e.target.value)} />
+        <label className="form-label">Mobile number (WhatsApp)</label>
+        <input className="form-input" type="tel" placeholder="+91 98765 43210"
+          value={phone} onChange={e => setPhone(e.target.value)} />
       </div>
+      <div className="form-group">
+        <label className="form-label">Email</label>
+        <input className="form-input" type="email" placeholder="your@email.com"
+          value={email} onChange={e => setEmail(e.target.value)} />
+        <div className="form-hint">Add at least one <span className="required">*</span>. You can add both, and log in with either one later.</div>
+      </div>
+
+      {phoneDigits && emailValue ? (
+        <div className="form-group">
+          <label className="form-label">Where should we alert you when a company shows interest?</label>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className={`tag ${alertPref === 'whatsapp' ? 'selected' : ''}`} onClick={() => setAlertPref('whatsapp')}>📱 WhatsApp</button>
+            <button type="button" className={`tag ${alertPref === 'email' ? 'selected' : ''}`} onClick={() => setAlertPref('email')}>✉️ Email</button>
+            <button type="button" className={`tag ${alertPref === 'both' ? 'selected' : ''}`} onClick={() => setAlertPref('both')}>Both</button>
+          </div>
+        </div>
+      ) : (phoneDigits || emailValue) ? (
+        <div className="form-hint" style={{ marginBottom: 12 }}>
+          Alerts will come to you on {phoneDigits ? 'WhatsApp' : 'email'}. Add {phoneDigits ? 'an email' : 'a mobile number'} as well if you would like to choose.
+        </div>
+      ) : null}
       {error && <div className="error-msg">{error}</div>}
       <div className="mt-6">
         <button className="btn-primary" onClick={handleSendOtp} disabled={loading}>
-          {loading ? 'Sending OTP...' : 'Send OTP →'}
+          {loading ? 'Sending code...' : 'Send verification code →'}
         </button>
       </div>
     </div>
@@ -771,7 +812,7 @@ export default function Register({ onNavigate }) {
     <div className="page" style={{ textAlign: 'center', paddingTop: 60 }}>
       <h2 style={{ fontSize: 20, fontWeight: 800, color: 'var(--teal)', marginBottom: 10 }}>You're already registered</h2>
       <p style={{ color: 'var(--grey-600)', fontSize: 14, marginBottom: 24, lineHeight: 1.6 }}>
-        We found an existing profile for this number. Head to your Dashboard to view or update it, no need to register again.
+        We found an existing profile for this mobile number or email. Head to your Dashboard to view or update it, no need to register again.
       </p>
       <button className="btn-primary" onClick={() => onNavigate('candidate-profile')}>Go to Dashboard →</button>
       <div className="mt-4">
@@ -783,31 +824,60 @@ export default function Register({ onNavigate }) {
     </div>
   )
 
-  // Step 1 — OTP verify
-  if (step === 1) return (
-    <div className="page">
-      <h2 style={{ fontSize: 22, fontWeight: 800, color: 'var(--teal)', marginBottom: 6 }}>Verify OTP</h2>
-      <p style={{ color: 'var(--grey-600)', fontSize: 14, marginBottom: 4 }}>Enter the 6-digit code sent to</p>
-      <p style={{ fontWeight: 600, marginBottom: 20 }}>{contact}</p>
-      <div className="otp-container">
-        {otp.map((d, i) => (
-          <input key={i} id={`otp-${i}`} className="otp-input" type="tel" inputMode="numeric" pattern="[0-9]*" autoComplete="one-time-code" maxLength={1} value={d}
-            onChange={e => handleOtpChange(i, e.target.value)}
-            onKeyDown={e => { if (e.key === 'Backspace' && !d && i > 0) document.getElementById(`otp-${i - 1}`)?.focus() }} />
-        ))}
+  // Step 1 — verify each contact that was given
+  if (step === 1) {
+    const needPhone = !!phoneDigits && verifiedPhone !== phoneDigits
+    const needEmail = !!emailValue && verifiedEmail !== emailValue
+    return (
+      <div className="page">
+        <h2 style={{ fontSize: 22, fontWeight: 800, color: 'var(--teal)', marginBottom: 6 }}>Verify your details</h2>
+
+        {phoneDigits && (
+          <div style={{ marginBottom: 22 }}>
+            {needPhone ? (
+              <>
+                <p style={{ color: 'var(--grey-600)', fontSize: 14, marginBottom: 4 }}>Enter the 6-digit code sent to your mobile</p>
+                <p style={{ fontWeight: 600, marginBottom: 14 }}>+91 {phoneDigits}</p>
+                <OtpBoxes idPrefix="otp" value={otp} onChange={setOtp} />
+                <div style={{ textAlign: 'center', marginTop: 8 }}>
+                  <button type="button" className="btn-secondary btn-sm" style={{ width: 'auto' }} onClick={() => handleResend('phone')}>Send mobile code again</button>
+                </div>
+              </>
+            ) : (
+              <p style={{ fontSize: 14, color: '#065f46', fontWeight: 600 }}>✓ Mobile verified: +91 {phoneDigits}</p>
+            )}
+          </div>
+        )}
+
+        {emailValue && (
+          <div style={{ marginBottom: 22 }}>
+            {needEmail ? (
+              <>
+                <p style={{ color: 'var(--grey-600)', fontSize: 14, marginBottom: 4 }}>Enter the 6-digit code sent to your email</p>
+                <p style={{ fontWeight: 600, marginBottom: 14 }}>{emailValue}</p>
+                <OtpBoxes idPrefix="eotp" value={emailOtp} onChange={setEmailOtp} />
+                <div className="form-hint" style={{ textAlign: 'center', marginTop: 6 }}>Please check your spam folder if you do not see it.</div>
+                <div style={{ textAlign: 'center', marginTop: 8 }}>
+                  <button type="button" className="btn-secondary btn-sm" style={{ width: 'auto' }} onClick={() => handleResend('email')}>Send email code again</button>
+                </div>
+              </>
+            ) : (
+              <p style={{ fontSize: 14, color: '#065f46', fontWeight: 600 }}>✓ Email verified: {emailValue}</p>
+            )}
+          </div>
+        )}
+
+        {resendNote && <div style={{ fontSize: 12.5, color: '#065f46', marginBottom: 10, textAlign: 'center' }}>{resendNote}</div>}
+        {error && <div className="error-msg">{error}</div>}
+        <button className="btn-primary" onClick={handleVerifyOtp} disabled={loading}>
+          {loading ? 'Verifying...' : 'Verify & Continue →'}
+        </button>
+        <div className="mt-4" style={{ textAlign: 'center' }}>
+          <button className="btn-secondary btn-sm" style={{ width: 'auto', margin: '0 auto' }} onClick={() => setStep(0)}>← Change contact</button>
+        </div>
       </div>
-      <div className="form-hint" style={{ textAlign: 'center', marginBottom: 20 }}>
-        {contactType === 'email' && '(Email OTP is in demo mode for now — enter any 6 digits)'}
-      </div>
-      {error && <div className="error-msg">{error}</div>}
-      <button className="btn-primary" onClick={handleVerifyOtp} disabled={loading}>
-        {loading ? 'Verifying...' : 'Verify & Continue →'}
-      </button>
-      <div className="mt-4" style={{ textAlign: 'center' }}>
-        <button className="btn-secondary btn-sm" style={{ width: 'auto', margin: '0 auto' }} onClick={() => setStep(0)}>← Change contact</button>
-      </div>
-    </div>
-  )
+    )
+  }
 
   // Steps 2–7: Form sections
   const formStep = step - 2 // 0–5

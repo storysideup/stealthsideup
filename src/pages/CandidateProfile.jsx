@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
 import { logEmailSend } from '../lib/logEmailSend'
+import ContactAlerts from '../components/ContactAlerts'
+import { parseContact, findCandidate, sendCode, verifyCode, contactForSharing } from '../lib/candidateAuth'
 
 export default function CandidateProfile({ onNavigate }) {
   const [step, setStep] = useState(() => {
@@ -13,6 +15,7 @@ export default function CandidateProfile({ onNavigate }) {
     try { return localStorage.getItem('ssu_candidate_contact') || '' } catch { return '' }
   })
   const [otp, setOtp] = useState(['','','','','',''])
+  const [emailToken, setEmailToken] = useState(null) // signed token for an emailed login code
   const [candidate, setCandidate] = useState(() => {
     try {
       const saved = localStorage.getItem('ssu_candidate')
@@ -131,31 +134,26 @@ export default function CandidateProfile({ onNavigate }) {
   }, [candidate])
 
   const handleSendOtp = async () => {
-    if (!contact.trim()) { setError('Enter your registered phone number'); return }
-    setLoading(true); setError('')
-    const { data } = await supabase.from('candidates').select('*').eq('contact', contact.trim()).single()
-    if (!data) { setError('No profile found with this number. Please register first.'); setLoading(false); return }
+    setError('')
+    const parsed = parseContact(contact)
+    if (!parsed) { setError('Enter your registered mobile number or email'); return }
+    if (parsed.type === 'invalid') { setError('Enter a valid 10-digit mobile number or a valid email address'); return }
+    setLoading(true)
+    const data = await findCandidate(parsed, contact)
+    if (!data) { setError('No profile found with this mobile number or email. Please register first.'); setLoading(false); return }
 
-    try {
-      const response = await fetch('/api/send-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contact: contact.trim() })
-      })
-      const otpData = await response.json()
-      if (!response.ok) { setError(otpData.error || 'Could not send OTP'); setLoading(false); return }
-      setCandidate(data)
-      setLoading(false); setStep(1)
-    } catch (e) {
-      setError('Could not send OTP. Please check your connection and try again.')
-      setLoading(false)
-    }
+    const sent = await sendCode(parsed)
+    if (!sent.ok) { setError(sent.error); setLoading(false); return }
+    setEmailToken(sent.token)
+    setCandidate(data)
+    setOtp(['','','','','',''])
+    setLoading(false); setStep(1)
   }
 
   const handleVerifyOtp = async () => {
     const code = otp.join('')
     if (code.length < 6) { setError('Enter the 6-digit OTP'); return }
-    if (!candidate) { setError('Session expired — please go back and enter your number again.'); return }
+    if (!candidate) { setError('Session expired — please go back and enter your mobile number or email again.'); return }
     setLoading(true); setError('')
 
     const timeout = setTimeout(() => {
@@ -164,15 +162,10 @@ export default function CandidateProfile({ onNavigate }) {
     }, 12000)
 
     try {
-      const verifyResponse = await fetch('/api/verify-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contact: contact.trim(), otp: code })
-      })
-      const verifyData = await verifyResponse.json()
-      if (!verifyResponse.ok) {
+      const verified = await verifyCode(parseContact(contact), code, emailToken)
+      if (!verified.ok) {
         clearTimeout(timeout)
-        setError(verifyData.error || 'Incorrect or expired OTP')
+        setError(verified.error || 'Incorrect or expired code')
         setLoading(false)
         return
       }
@@ -279,7 +272,7 @@ export default function CandidateProfile({ onNavigate }) {
           note: candidateNote,
           cvBase64: base64,
           cvName: cvFile.name,
-          contactShared: candidate.contact
+          contactShared: contactForSharing(candidate)
         })
       })
 
@@ -316,7 +309,7 @@ export default function CandidateProfile({ onNavigate }) {
       await supabase.from('interests').update({
         status: 'cv_sent',
         candidate_response_at: new Date().toISOString(),
-        candidate_contact_shared: candidate.contact,
+        candidate_contact_shared: contactForSharing(candidate),
         candidate_message: candidateNote,
         cv_storage_path: cvStoragePath
       }).eq('id', acceptingInterest)
@@ -410,16 +403,16 @@ export default function CandidateProfile({ onNavigate }) {
     <div className="page">
       <h2 style={{ fontSize: 20, fontWeight: 800, color: 'var(--teal)', marginBottom: 6 }}>My Profile</h2>
       <p style={{ color: 'var(--grey-600)', fontSize: 14, lineHeight: 1.6, marginBottom: 24 }}>
-        Enter your registered WhatsApp number to view your profile, see matched roles, and manage your responses.
+        Enter your registered mobile number or email to view your profile, see matched roles, and manage your responses.
       </p>
       <div className="form-group">
-        <label className="form-label">Registered WhatsApp Number</label>
-        <input className="form-input" type="tel" placeholder="+91 98765 43210"
+        <label className="form-label">Registered mobile number or email</label>
+        <input className="form-input" type="text" inputMode="email" autoCapitalize="none" placeholder="+91 98765 43210 or your@email.com"
           value={contact} onChange={e => setContact(e.target.value)} />
       </div>
       {error && <div className="error-msg">{error}</div>}
       <button className="btn-primary" onClick={handleSendOtp} disabled={loading}>
-        {loading ? 'Looking up your profile...' : 'Send OTP →'}
+        {loading ? 'Looking up your profile...' : 'Send code →'}
       </button>
       <div className="mt-4">
         <button className="btn-secondary" onClick={() => onNavigate('register')}>
@@ -846,13 +839,16 @@ export default function CandidateProfile({ onNavigate }) {
             <div style={{ fontSize: 32, marginBottom: 12 }}>📭</div>
             <div style={{ fontWeight: 700, color: 'var(--grey-800)', marginBottom: 6 }}>No matches yet</div>
             <p style={{ fontSize: 13, color: 'var(--grey-600)', lineHeight: 1.6 }}>
-              Your profile is active and being matched against live JDs. When a company expresses interest, it will appear here along with a WhatsApp notification.
+              Your profile is active and being matched against live JDs. When a company expresses interest, it will appear here, and we will alert you on the channel you chose.
             </p>
           </div>
         )}
 
-        {/* Edit profile link */}
+        {/* Contact details and where alerts are sent */}
         <div className="divider" />
+        <ContactAlerts candidate={candidate} onUpdate={setCandidate} />
+
+        {/* Edit profile link */}
         <button className="btn-secondary" onClick={() => onNavigate('edit-profile')}>
           Edit My Profile
         </button>

@@ -11,6 +11,8 @@ import {
   SENIORITY_LEVELS, ORG_TYPES
 } from '../data/formData'
 import { COMPANIES } from '../data/companies'
+import ContactAlerts from '../components/ContactAlerts'
+import { parseContact, findCandidate, sendCode, verifyCode } from '../lib/candidateAuth'
 
 const SECTIONS = ['Basic Info', 'Current Role', 'Career History', 'Skills', 'Preferences']
 
@@ -95,6 +97,7 @@ export default function EditProfile({ onNavigate }) {
   const [step, setStep] = useState(0) // 0=verify, 1=edit
   const [contact, setContact] = useState('')
   const [otp, setOtp] = useState(['','','','','',''])
+  const [emailToken, setEmailToken] = useState(null)
   const [candidate, setCandidate] = useState(null)
   const [form, setForm] = useState(null)
   const [activeSection, setActiveSection] = useState(0)
@@ -181,45 +184,30 @@ export default function EditProfile({ onNavigate }) {
   }
 
   const handleSendOtp = async () => {
-    if (!contact.trim()) { setError('Enter your registered phone number'); return }
-    setLoading(true); setError('')
-    const { data } = await supabase.from('candidates').select('*').eq('contact', contact.trim()).single()
+    setError('')
+    const parsed = parseContact(contact)
+    if (!parsed) { setError('Enter your registered mobile number or email'); return }
+    if (parsed.type === 'invalid') { setError('Enter a valid 10-digit mobile number or a valid email address'); return }
+    setLoading(true)
+    const data = await findCandidate(parsed, contact)
     if (!data) { setError('No profile found. Please register first.'); setLoading(false); return }
 
-    try {
-      const response = await fetch('/api/send-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contact: contact.trim() })
-      })
-      const otpData = await response.json()
-      if (!response.ok) { setError(otpData.error || 'Could not send OTP'); setLoading(false); return }
-      setCandidate(data)
-      initForm(data)
-      setLoading(false); setStep(0.5)
-    } catch (e) {
-      setError('Could not send OTP. Please check your connection and try again.')
-      setLoading(false)
-    }
+    const sent = await sendCode(parsed)
+    if (!sent.ok) { setError(sent.error); setLoading(false); return }
+    setEmailToken(sent.token)
+    setCandidate(data)
+    initForm(data)
+    setOtp(['','','','','',''])
+    setLoading(false); setStep(0.5)
   }
 
   const handleVerifyOtp = async () => {
     const code = otp.join('')
-    if (code.length < 6) { setError('Enter the 6-digit OTP'); return }
+    if (code.length < 6) { setError('Enter the 6-digit code'); return }
     setLoading(true); setError('')
-    try {
-      const response = await fetch('/api/verify-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contact: contact.trim(), otp: code })
-      })
-      const data = await response.json()
-      if (!response.ok) { setError(data.error || 'Incorrect or expired OTP'); setLoading(false); return }
-      setLoading(false); setStep(1)
-    } catch (e) {
-      setError('Could not verify OTP. Please check your connection and try again.')
-      setLoading(false)
-    }
+    const verified = await verifyCode(parseContact(contact), code, emailToken)
+    if (!verified.ok) { setError(verified.error || 'Incorrect or expired code'); setLoading(false); return }
+    setLoading(false); setStep(1)
   }
 
   const handleOtpChange = (idx, val) => {
@@ -295,13 +283,13 @@ export default function EditProfile({ onNavigate }) {
   if (step === 0) return (
     <div className="page">
       <h2 style={{ fontSize: 20, fontWeight: 800, color: 'var(--teal)', marginBottom: 8 }}>Edit My Profile</h2>
-      <p style={{ fontSize: 14, color: 'var(--grey-600)', marginBottom: 24 }}>Enter your registered number to continue.</p>
+      <p style={{ fontSize: 14, color: 'var(--grey-600)', marginBottom: 24 }}>Enter your registered mobile number or email to continue.</p>
       <div className="form-group">
-        <label className="form-label">Registered Phone Number</label>
-        <input className="form-input" type="tel" placeholder="+91 98765 43210" value={contact} onChange={e => setContact(e.target.value)} />
+        <label className="form-label">Registered mobile number or email</label>
+        <input className="form-input" type="text" inputMode="email" autoCapitalize="none" placeholder="+91 98765 43210 or your@email.com" value={contact} onChange={e => setContact(e.target.value)} />
       </div>
       {error && <div className="error-msg">{error}</div>}
-      <button className="btn-primary" onClick={handleSendOtp} disabled={loading}>{loading ? 'Looking up...' : 'Send OTP →'}</button>
+      <button className="btn-primary" onClick={handleSendOtp} disabled={loading}>{loading ? 'Looking up...' : 'Send code →'}</button>
     </div>
   )
 
@@ -347,6 +335,7 @@ export default function EditProfile({ onNavigate }) {
 
       {/* SECTION 0 — Basic Info */}
       {activeSection === 0 && <>
+        {candidate && <ContactAlerts candidate={candidate} onUpdate={setCandidate} />}
         <div className="form-group">
           <label className="form-label">Professional Headline</label>
           <textarea className="form-textarea" maxLength={150} value={form.headline} onChange={e => set('headline', e.target.value)}

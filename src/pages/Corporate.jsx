@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
-import { sendMatchNotification, sendLowTokenAlert, sendCorporateWelcome, sendProfileNudge } from '../lib/whatsapp'
+import { sendLowTokenAlert, sendCorporateWelcome, sendProfileNudge } from '../lib/whatsapp'
+import { getCandidateContacts, notifyCandidateOfInterest } from '../lib/notifyCandidate'
 import { computeProfileStrength } from '../lib/profileStrength'
 import { sendCorporateWelcomeEmail, sendLowTokenAlertEmail, sendPasswordResetEmail } from '../lib/email'
 
@@ -1277,13 +1278,13 @@ export function CorporateDashboard({ corporate, onNavigate, onCorporateUpdate })
   }
 
   const handleResendNotification = async (candidate, jd) => {
-    if (candidate.contact_type !== 'phone') return
+    if (!getCandidateContacts(candidate).canAlert) return
     setResendingFor(candidate.id)
     try {
       const roleDetails = jd.stealth_mode
         ? `${jd.function} role, ${jd.seniority_level || ''}`.trim()
         : `${jd.role_title} at ${corporate.company_name}`
-      const result = await sendMatchNotification(candidate.contact, 'there', jd.function, roleDetails)
+      const result = await notifyCandidateOfInterest(candidate, jd.function, roleDetails)
       setResendResult(r => ({ ...r, [candidate.id]: result ? 'sent' : 'failed' }))
     } catch (e) {
       console.error('Resend failed:', e)
@@ -1293,11 +1294,12 @@ export function CorporateDashboard({ corporate, onNavigate, onCorporateUpdate })
   }
 
   const handleNudgeCandidate = async (candidate, missingDimensions) => {
-    if (candidate.contact_type !== 'phone') return
+    const { phone } = getCandidateContacts(candidate)
+    if (!phone) return
     setNudgingFor(candidate.id)
     try {
       const { percent } = computeProfileStrength(candidate)
-      const result = await sendProfileNudge(candidate.contact, 'there', percent, missingDimensions.join(', '))
+      const result = await sendProfileNudge(phone, 'there', percent, missingDimensions.join(', '))
       setNudgeResult(r => ({ ...r, [candidate.id]: result ? 'sent' : 'failed' }))
     } catch (e) {
       console.error('Nudge failed:', e)
@@ -1352,12 +1354,12 @@ export function CorporateDashboard({ corporate, onNavigate, onCorporateUpdate })
         }
       }
 
-      // Notify the candidate — phone-registered candidates only, matches WhatsApp capability
-      if (candidate.contact_type === 'phone') {
+      // Notify the candidate on the channel(s) they chose: WhatsApp, email or both
+      if (getCandidateContacts(candidate).canAlert) {
         const roleDetails = jd.stealth_mode
           ? `${jd.function} role, ${jd.seniority_level || ''}`.trim()
           : `${jd.role_title} at ${corporate.company_name}`
-        sendMatchNotification(candidate.contact, 'there', jd.function, roleDetails).catch(e => console.error('Match notification failed:', e))
+        notifyCandidateOfInterest(candidate, jd.function, roleDetails).catch(e => console.error('Match notification failed:', e))
       }
 
       // Refresh interests so the button correctly disappears — this was missing before,
@@ -1454,14 +1456,14 @@ export function CorporateDashboard({ corporate, onNavigate, onCorporateUpdate })
                             <span style={{ fontSize: 12.5, color: 'var(--grey-600)' }}>{candidate.headline?.slice(0, 60)}{candidate.headline?.length > 60 ? '…' : ''}</span>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            {status === 'notified' && candidate.contact_type === 'phone' && (
+                            {status === 'notified' && getCandidateContacts(candidate).canAlert && (
                               resendState === 'sent' ? (
                                 <span style={{ fontSize: 10.5, fontWeight: 700, color: '#065f46' }}>✓ Resent</span>
                               ) : resendState === 'failed' ? (
                                 <span style={{ fontSize: 10.5, fontWeight: 700, color: '#991b1b' }}>Failed — try again</span>
                               ) : null
                             )}
-                            {status === 'notified' && candidate.contact_type === 'phone' && resendState !== 'sent' && (
+                            {status === 'notified' && getCandidateContacts(candidate).canAlert && resendState !== 'sent' && (
                               <button type="button"
                                 onClick={(e) => { e.stopPropagation(); handleResendNotification(candidate, activeJd) }}
                                 disabled={resendingFor === candidate.id}
@@ -1524,7 +1526,7 @@ export function CorporateDashboard({ corporate, onNavigate, onCorporateUpdate })
                     <div style={{ fontSize: 11.5, color: '#92400e' }}>
                       Not disclosed by candidate: {c._missingDimensions.join(', ')}
                     </div>
-                    {c.contact_type === 'phone' && (
+                    {getCandidateContacts(c).phone && (
                       nudgeResult[c.id] === 'sent' ? (
                         <span style={{ fontSize: 10.5, fontWeight: 700, color: '#065f46', whiteSpace: 'nowrap' }}>✓ Nudge sent</span>
                       ) : (
